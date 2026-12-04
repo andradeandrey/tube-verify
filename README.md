@@ -53,3 +53,7 @@ No navegador: `GOOS=js GOARCH=wasm go build -o tube-verify.wasm ./wasm`.
 
 `vectors/` traz vetores de teste: qualquer implementação que os reproduza
 decodifica o formato.
+
+## Licença
+
+Apache-2.0. Veja `LICENSE`.
