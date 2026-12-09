@@ -1,0 +1,14 @@
+{
+  "name": "lac",
+  "n": 240,
+  "bound": 0.05,
+  "bound_prometido": 0.05,
+  "keyframe": 50,
+  "stream": "lac.v4s",
+  "index": "lac.idx",
+  "stream_sha256": "1d1423dcc4e2194d39af6ca83c93a9a90add4d9c495041787081489f05cdf0bc",
+  "index_sha256": "a068ccfa735d80d83bc1c92db811e536008a5ad59d2b0cbf49224487baef77f1",
+  "n_validas": 225,
+  "lacunas": "lac.lac",
+  "lacunas_sha256": "f3697d1ae0702f146093ab4107cea874c61b0286f441ac888ce19685e7a20108"
+}

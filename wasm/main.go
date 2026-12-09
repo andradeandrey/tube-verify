@@ -7,9 +7,13 @@
 //
 // Expõe em globalThis:
 //
-//	tubeVerify(manifest, stream, indice, originaisCSV|null, coluna, recibo|null, pubHex) → JSON
-//	tubeRecon(manifest, stream, de, ate) → Float64Array | {erro}
-//	tubeConsulta(manifest, stream, indice, lo, hi) → JSON
+//	tubeVerify(manifest, stream, indice, originaisCSV|null, coluna, recibo|null, pubHex[, lacunas]) → JSON
+//	tubeRecon(manifest, stream, de, ate[, lacunas]) → Float64Array | {erro}
+//	tubeConsulta(manifest, stream, indice, lo, hi[, lacunas]) → JSON
+//
+// lacunas (Uint8Array, opcional) é a máscara <nome>.lac, obrigatória quando o
+// manifest a declara. Na reconstrução, lacuna volta como NaN.
+//
 //	tubeBlocos(manifest, stream) → JSON (bytes por GOP)
 //
 // manifest, stream, indice, originaisCSV e recibo são Uint8Array.
@@ -42,6 +46,14 @@ func jsonDe(x any) any {
 
 func erro(e error) any { return jsonDe(map[string]string{"erro": e.Error()}) }
 
+// opcional: argumento i se veio (máscara de lacunas), senão nil.
+func opcional(a []js.Value, i int) []byte {
+	if len(a) <= i {
+		return nil
+	}
+	return bytesDe(a[i])
+}
+
 func verify(_ js.Value, a []js.Value) any {
 	mj := bytesDe(a[0])
 	m, err := tubeverify.ParseManifest(mj)
@@ -66,7 +78,7 @@ func verify(_ js.Value, a []js.Value) any {
 			orig = []float64{}
 		}
 	}
-	out := map[string]any{"manifest": m, "pacote": tubeverify.Verify(m, bytesDe(a[1]), bytesDe(a[2]), orig)}
+	out := map[string]any{"manifest": m, "pacote": tubeverify.VerifyLac(m, bytesDe(a[1]), bytesDe(a[2]), opcional(a, 7), orig)}
 	if rb := bytesDe(a[5]); rb != nil {
 		rc, err := tubeverify.ParseRecibo(rb)
 		if err != nil {
@@ -83,7 +95,7 @@ func recon(_ js.Value, a []js.Value) any {
 	if err != nil {
 		return erro(err)
 	}
-	rec, err := tubeverify.ReconFaixa(m, bytesDe(a[1]), a[2].Int(), a[3].Int())
+	rec, err := tubeverify.ReconFaixaLac(m, bytesDe(a[1]), opcional(a, 4), a[2].Int(), a[3].Int())
 	if err != nil {
 		return erro(err)
 	}
@@ -105,7 +117,7 @@ func consulta(_ js.Value, a []js.Value) any {
 	if a[4].IsNull() {
 		hi = math.Inf(1)
 	}
-	res, err := tubeverify.Consulta(m, bytesDe(a[1]), bytesDe(a[2]), lo, hi)
+	res, err := tubeverify.ConsultaLac(m, bytesDe(a[1]), bytesDe(a[2]), opcional(a, 5), lo, hi)
 	if err != nil {
 		return erro(err)
 	}
@@ -121,7 +133,7 @@ func blocos(_ js.Value, a []js.Value) any {
 	if err != nil {
 		return erro(err)
 	}
-	tam, err := v4.BlockSizes(bytesDe(a[1]), m.N, m.Keyframe)
+	tam, err := v4.BlockSizes(bytesDe(a[1]), m.NStream(), m.Keyframe)
 	if err != nil {
 		return erro(err)
 	}

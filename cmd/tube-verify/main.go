@@ -28,9 +28,9 @@ func morre(code int, a ...any) {
 	os.Exit(code)
 }
 
-// pacote lê o manifest e as peças. Os nomes do manifest são procurados como
+// pacote lê o manifest e as peças (a máscara de lacunas, se declarada). Os nomes do manifest são procurados como
 // estão e, se não existirem, ao lado do manifest.
-func pacote(path string, comIndice bool) (mj []byte, m tubeverify.Manifest, stream, index []byte) {
+func pacote(path string, comIndice bool) (mj []byte, m tubeverify.Manifest, stream, index, lac []byte) {
 	mj, err := os.ReadFile(path)
 	if err != nil {
 		morre(1, "erro lendo manifest:", err)
@@ -51,6 +51,9 @@ func pacote(path string, comIndice bool) (mj []byte, m tubeverify.Manifest, stre
 	stream = le(m.Stream)
 	if comIndice {
 		index = le(m.Index)
+	}
+	if m.TemLacunas() {
+		lac = le(m.Lacunas)
 	}
 	return
 }
@@ -86,7 +89,7 @@ func cmdVerify(args []string) {
 	if len(pos) < 1 {
 		morre(2, "uso: tube-verify verify <manifest> [originais.csv] [--col N] [--recibo F] [--pub HEX|arquivo] [--json]")
 	}
-	mj, m, stream, index := pacote(pos[0], true)
+	mj, m, stream, index, lac := pacote(pos[0], true)
 	var orig []float64
 	if len(pos) > 1 {
 		var err error
@@ -94,7 +97,7 @@ func cmdVerify(args []string) {
 			morre(1, "erro lendo originais:", err)
 		}
 	}
-	rel := tubeverify.Verify(m, stream, index, orig)
+	rel := tubeverify.VerifyLac(m, stream, index, lac, orig)
 	var relRecibo *tubeverify.Relatorio
 	if *recibo != "" {
 		rb, err := os.ReadFile(*recibo)
@@ -119,6 +122,9 @@ func cmdVerify(args []string) {
 	} else {
 		bound, _ := m.Promessa()
 		fmt.Printf("pacote %s: %d amostras em %d GOPs, ε=±%g\n", m.Name, m.N, rel.GOPs, bound)
+		if m.TemLacunas() {
+			fmt.Printf("  %d válidas, %d lacunas (o bound vale nas válidas)\n", m.NValidas, m.N-m.NValidas)
+		}
 		imprime(rel)
 		if relRecibo != nil {
 			fmt.Println("recibo:")
@@ -143,11 +149,11 @@ func cmdRecon(args []string) {
 	if len(pos) < 2 {
 		morre(2, "uso: tube-verify recon <manifest> <saida.csv> [--de A --ate B]")
 	}
-	_, m, stream, _ := pacote(pos[0], false)
+	_, m, stream, _, lac := pacote(pos[0], false)
 	if *ate < 0 {
 		*ate = m.N
 	}
-	rec, err := tubeverify.ReconFaixa(m, stream, *de, *ate)
+	rec, err := tubeverify.ReconFaixaLac(m, stream, lac, *de, *ate)
 	if err != nil {
 		morre(1, "erro:", err)
 	}
@@ -194,21 +200,24 @@ func cmdConsulta(args []string) {
 	default:
 		morre(2, "diga o intervalo: --acima, --abaixo ou --entre")
 	}
-	_, m, stream, index := pacote(pos[0], true)
+	_, m, stream, index, lac := pacote(pos[0], true)
 	// a consulta só vale o que vale o índice: confere antes de responder
-	if rel := tubeverify.Verify(m, stream, index, nil); !rel.OK {
+	if rel := tubeverify.VerifyLac(m, stream, index, lac, nil); !rel.OK {
 		imprime(rel)
 		morre(1, "pacote não confere: consulta recusada")
 	}
-	res, err := tubeverify.Consulta(m, stream, index, lo, hi)
+	res, err := tubeverify.ConsultaLac(m, stream, index, lac, lo, hi)
 	if err != nil {
 		morre(1, "erro:", err)
 	}
-	fora := m.N - len(res.Definite) - len(res.Possible)
+	fora := m.NStream() - len(res.Definite) - len(res.Possible)
 	fmt.Printf("original em (%g, %g), %d amostras:\n", lo, hi, m.N)
 	fmt.Printf("  dentro, garantido   %d\n", len(res.Definite))
 	fmt.Printf("  indecidível         %d\n", len(res.Possible))
 	fmt.Printf("  fora, garantido     %d\n", fora)
+	if m.TemLacunas() {
+		fmt.Printf("  lacunas (sem valor) %d\n", m.N-m.NStream())
+	}
 	fmt.Printf("  GOPs decodificados  %d de %d (%d de %d bytes)\n",
 		res.BlocksTouched, res.BlocksTotal, res.BytesTouched, res.BytesTotal)
 	if *lista {
