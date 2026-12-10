@@ -21,6 +21,8 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+
+	"github.com/andradeandrey/tube-verify/v4"
 )
 
 type Manifest struct {
@@ -45,6 +47,12 @@ type Manifest struct {
 	NValidas   int    `json:"n_validas,omitempty"`
 	Lacunas    string `json:"lacunas,omitempty"`
 	LacunasSHA string `json:"lacunas_sha256,omitempty"`
+	// Limiares declarados: para cada θ (crescentes), a decisão "original ≤ θ"
+	// é EXATA na reconstrução, por um remendo lateral (v4/limiar.go) que
+	// corrige as amostras que trocaram de lado. Ausente = só o bound.
+	Limiares    []float64 `json:"limiares,omitempty"`
+	Remendo     string    `json:"remendo,omitempty"`
+	RemendoSHA  string    `json:"remendo_sha256,omitempty"`
 }
 
 func ParseManifest(b []byte) (Manifest, error) {
@@ -62,8 +70,18 @@ func ParseManifest(b []byte) (Manifest, error) {
 	} else if m.NValidas != 0 || m.LacunasSHA != "" {
 		return m, fmt.Errorf("manifest inválido: n_validas/lacunas_sha256 sem arquivo de lacunas")
 	}
+	if m.Remendo != "" {
+		if err := v4.ValidaLimiares(m.Limiares); err != nil || m.RemendoSHA == "" {
+			return m, fmt.Errorf("manifest inválido: remendo com limiares %v (%v), sha %q", m.Limiares, err, m.RemendoSHA)
+		}
+	} else if len(m.Limiares) != 0 || m.RemendoSHA != "" {
+		return m, fmt.Errorf("manifest inválido: limiares/remendo_sha256 sem arquivo de remendo")
+	}
 	return m, nil
 }
+
+// TemLimiares: o pacote declara limiares exatos (e traz o remendo).
+func (m Manifest) TemLimiares() bool { return m.Remendo != "" }
 
 // TemLacunas: o pacote declara máscara de lacunas.
 func (m Manifest) TemLacunas() bool { return m.Lacunas != "" }

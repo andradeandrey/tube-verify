@@ -7,12 +7,14 @@
 //
 // Expõe em globalThis:
 //
-//	tubeVerify(manifest, stream, indice, originaisCSV|null, coluna, recibo|null, pubHex[, lacunas]) → JSON
-//	tubeRecon(manifest, stream, de, ate[, lacunas]) → Float64Array | {erro}
+//	tubeVerify(manifest, stream, indice, originaisCSV|null, coluna, recibo|null, pubHex[, lacunas[, remendo]]) → JSON
+//	tubeRecon(manifest, stream, de, ate[, lacunas[, remendo]]) → Float64Array | {erro}
 //	tubeConsulta(manifest, stream, indice, lo, hi[, lacunas]) → JSON
 //
 // lacunas (Uint8Array, opcional) é a máscara <nome>.lac, obrigatória quando o
-// manifest a declara. Na reconstrução, lacuna volta como NaN.
+// manifest a declara. Na reconstrução, lacuna volta como NaN. remendo
+// (Uint8Array, opcional) é o <nome>.lim dos limiares declarados, obrigatório
+// quando o manifest o declara; passe null em lacunas se não houver máscara.
 //
 //	tubeBlocos(manifest, stream) → JSON (bytes por GOP)
 //
@@ -78,7 +80,7 @@ func verify(_ js.Value, a []js.Value) any {
 			orig = []float64{}
 		}
 	}
-	out := map[string]any{"manifest": m, "pacote": tubeverify.VerifyLac(m, bytesDe(a[1]), bytesDe(a[2]), opcional(a, 7), orig)}
+	out := map[string]any{"manifest": m, "pacote": tubeverify.VerifyLim(m, bytesDe(a[1]), bytesDe(a[2]), opcional(a, 7), opcional(a, 8), orig)}
 	if rb := bytesDe(a[5]); rb != nil {
 		rc, err := tubeverify.ParseRecibo(rb)
 		if err != nil {
@@ -95,7 +97,7 @@ func recon(_ js.Value, a []js.Value) any {
 	if err != nil {
 		return erro(err)
 	}
-	rec, err := tubeverify.ReconFaixaLac(m, bytesDe(a[1]), opcional(a, 4), a[2].Int(), a[3].Int())
+	rec, err := tubeverify.ReconFaixaLim(m, bytesDe(a[1]), opcional(a, 4), opcional(a, 5), a[2].Int(), a[3].Int())
 	if err != nil {
 		return erro(err)
 	}

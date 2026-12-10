@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"fmt"
 	"math"
+	"strings"
 
 	"github.com/andradeandrey/tube-verify/v4"
 )
@@ -79,12 +80,44 @@ func mascara(m Manifest, lac []byte) (valida []bool, pos []int, err error) {
 	return valida, pos, nil
 }
 
-// VerifyLac roda as provas de um pacote, com a máscara de lacunas quando o
-// manifest a declara (lac == nil se não declara). Com lacunas, a prova do
-// bound também confere a máscara contra os originais, que marcam a lacuna
-// com NaN: lacuna no pacote onde o original tem valor (amostra jogada fora)
-// e valor no pacote onde o original é NaN (amostra inventada) reprovam.
+// remendo decodifica o remendo de limiares (nil, nil, nil se o manifest não
+// declara limiares) e confere que os limiares são os do manifest.
+func remendo(m Manifest, lim []byte) (thetas []float64, trocas [][]bool, err error) {
+	if !m.TemLimiares() {
+		return nil, nil, nil
+	}
+	if lim == nil {
+		return nil, nil, fmt.Errorf("o manifest declara limiares (%s) e o remendo não veio", m.Remendo)
+	}
+	thetas, trocas, err = v4.DecodeLimiares(lim, m.NStream())
+	if err != nil {
+		return nil, nil, err
+	}
+	if len(thetas) != len(m.Limiares) {
+		return nil, nil, fmt.Errorf("o remendo tem %d limiares e o manifest declara %d", len(thetas), len(m.Limiares))
+	}
+	for i := range thetas {
+		if thetas[i] != m.Limiares[i] {
+			return nil, nil, fmt.Errorf("limiar %d: remendo %g, manifest %g", i, thetas[i], m.Limiares[i])
+		}
+	}
+	return thetas, trocas, nil
+}
+
+// VerifyLac: VerifyLim sem remendo de limiares.
 func VerifyLac(m Manifest, stream, index, lac []byte, orig []float64) Relatorio {
+	return VerifyLim(m, stream, index, lac, nil, orig)
+}
+
+// VerifyLim roda as provas de um pacote, com a máscara de lacunas e o remendo
+// de limiares quando o manifest os declara (nil se não declara). Com lacunas,
+// a prova do bound também confere a máscara contra os originais, que marcam a
+// lacuna com NaN: lacuna no pacote onde o original tem valor (amostra jogada
+// fora) e valor no pacote onde o original é NaN (amostra inventada) reprovam.
+// Com limiares, o bound é conferido na reconstrução JÁ remendada, e a prova
+// "limiares exatos" exige, com os originais, que "≤ θ" dê o mesmo em toda
+// amostra válida.
+func VerifyLim(m Manifest, stream, index, lac, lim []byte, orig []float64) Relatorio {
 	r := Relatorio{OK: true, Amostras: m.N}
 	ns := m.NStream()
 	if m.Keyframe > 0 {
@@ -97,6 +130,10 @@ func VerifyLac(m Manifest, stream, index, lac []byte, orig []float64) Relatorio 
 	if m.TemLacunas() {
 		ok = ok && lac != nil && SHA256Hex(lac) == m.LacunasSHA
 		det = "SHA-256 do stream, do índice e da máscara de lacunas contra o manifest"
+	}
+	if m.TemLimiares() {
+		ok = ok && lim != nil && SHA256Hex(lim) == m.RemendoSHA
+		det = strings.Replace(det, " contra o manifest", " e do remendo de limiares contra o manifest", 1)
 	}
 	r.add("integridade", se(ok), det)
 
@@ -121,6 +158,28 @@ func VerifyLac(m Manifest, stream, index, lac []byte, orig []float64) Relatorio 
 	}
 	r.add("índice honesto", se(bytes.Equal(rebuilt.Encode(), index)),
 		fmt.Sprintf("%d GOPs reconstruídos da decodificação e comparados byte a byte com o índice embarcado", r.GOPs))
+
+	// 2b. remendo de limiares: aplicado antes do bound
+	thetas, trocas, err := remendo(m, lim)
+	if m.TemLimiares() {
+		if err != nil {
+			r.add("limiares", Falhou, err.Error())
+			r.add("bound cumprido", Falhou, "sem o remendo a reconstrução entregue não existe")
+			r.add("limiares exatos", Falhou, "sem o remendo não há o que conferir")
+			return r
+		}
+		rec = append([]float64(nil), rec...)
+		v4.AplicaLimiares(rec, thetas, trocas)
+		nt := 0
+		for _, tr := range trocas {
+			for _, t := range tr {
+				if t {
+					nt++
+				}
+			}
+		}
+		r.add("limiares", Passou, fmt.Sprintf("remendo decodificado: limiares %v, %d amostras corrigidas", thetas, nt))
+	}
 
 	// 3. bound cumprido (e, com lacunas, a máscara contra os originais)
 	bound, folga := m.Promessa()
@@ -175,22 +234,74 @@ func VerifyLac(m Manifest, stream, index, lac []byte, orig []float64) Relatorio 
 		}
 		r.add("bound cumprido", se(fora == 0 && jogadas == 0 && inventadas == 0), det)
 	}
+
+	// 4. limiares exatos
+	if m.TemLimiares() {
+		switch {
+		case orig == nil:
+			r.add("limiares exatos", NaoConferido,
+				fmt.Sprintf("sem os originais: \"≤ θ\" exato para θ em %v é afirmação de quem comprimiu", thetas))
+		case len(orig) != m.N:
+			r.add("limiares exatos", Falhou, "os originais não têm o tamanho do manifest")
+		default:
+			difere := make([]int, len(thetas))
+			j := 0
+			for i, v := range orig {
+				if valida != nil && !valida[i] {
+					continue
+				}
+				x := rec[j]
+				j++
+				if math.IsNaN(v) {
+					continue // já reprovado como amostra inventada
+				}
+				for k, th := range thetas {
+					if (v <= th) != (x <= th) {
+						difere[k]++
+					}
+				}
+			}
+			tot := 0
+			det := ""
+			for k, th := range thetas {
+				tot += difere[k]
+				det += fmt.Sprintf("θ=%g: %d amostras de lado trocado; ", th, difere[k])
+			}
+			r.add("limiares exatos", se(tot == 0), strings.TrimSuffix(det, "; "))
+		}
+	}
 	return r
 }
 
 // Recon reconstrói a série inteira de um pacote sem lacunas.
-func Recon(m Manifest, stream []byte) ([]float64, error) { return ReconLac(m, stream, nil) }
+func Recon(m Manifest, stream []byte) ([]float64, error) { return ReconLim(m, stream, nil, nil) }
 
-// ReconLac reconstrói a série inteira; lacuna volta como NaN, nunca
-// interpolada.
+// ReconLac: ReconLim sem remendo de limiares.
 func ReconLac(m Manifest, stream, lac []byte) ([]float64, error) {
+	return ReconLim(m, stream, lac, nil)
+}
+
+// ReconLim reconstrói a série inteira; lacuna volta como NaN, nunca
+// interpolada; com limiares declarados, o remendo é aplicado (e é
+// obrigatório: sem ele a reconstrução perderia a garantia de lado).
+func ReconLim(m Manifest, stream, lac, lim []byte) ([]float64, error) {
 	valida, _, err := mascara(m, lac)
 	if err != nil {
 		return nil, err
 	}
+	thetas, trocas, err := remendo(m, lim)
+	if err != nil {
+		return nil, err
+	}
 	rec, err := v4.DecodeChannelSeek(stream, m.NStream(), m.Keyframe, m.Bound, 0)
-	if err != nil || valida == nil {
-		return rec, err
+	if err != nil {
+		return nil, err
+	}
+	if thetas != nil {
+		v4.AplicaLimiares(rec, thetas, trocas)
+	}
+	if valida == nil {
+		return rec, nil
 	}
 	out := make([]float64, m.N)
 	j := 0
@@ -208,15 +319,25 @@ func ReconLac(m Manifest, stream, lac []byte) ([]float64, error) {
 // ReconFaixa reconstrói só as amostras [de, ate), decodificando apenas os
 // GOPs que elas tocam.
 func ReconFaixa(m Manifest, stream []byte, de, ate int) ([]float64, error) {
-	return ReconFaixaLac(m, stream, nil, de, ate)
+	return ReconFaixaLim(m, stream, nil, nil, de, ate)
 }
 
-// ReconFaixaLac: [de, ate) em posições da série ORIGINAL; lacuna volta NaN.
+// ReconFaixaLac: ReconFaixaLim sem remendo de limiares.
 func ReconFaixaLac(m Manifest, stream, lac []byte, de, ate int) ([]float64, error) {
+	return ReconFaixaLim(m, stream, lac, nil, de, ate)
+}
+
+// ReconFaixaLim: [de, ate) em posições da série ORIGINAL; lacuna volta NaN;
+// remendo de limiares aplicado quando declarado.
+func ReconFaixaLim(m Manifest, stream, lac, lim []byte, de, ate int) ([]float64, error) {
 	if de < 0 || ate > m.N || de >= ate {
 		return nil, fmt.Errorf("faixa [%d, %d) fora de [0, %d)", de, ate, m.N)
 	}
 	valida, _, err := mascara(m, lac)
+	if err != nil {
+		return nil, err
+	}
+	thetas, trocas, err := remendo(m, lim)
 	if err != nil {
 		return nil, err
 	}
@@ -242,6 +363,13 @@ func ReconFaixaLac(m Manifest, stream, lac []byte, de, ate int) ([]float64, erro
 		lo := max(sde-g*m.Keyframe, 0)
 		hi := min(sate-g*m.Keyframe, len(rec))
 		srec = append(srec, rec[lo:hi]...)
+	}
+	if thetas != nil {
+		parte := make([][]bool, len(trocas))
+		for k := range trocas {
+			parte[k] = trocas[k][sde:sate]
+		}
+		v4.AplicaLimiares(srec, thetas, parte)
 	}
 	if valida == nil {
 		return srec, nil
@@ -289,4 +417,27 @@ func ConsultaLac(m Manifest, stream, index, lac []byte, lo, hi float64) (v4.Quer
 		res.Possible[k] = pos[i]
 	}
 	return res, nil
+}
+
+// Indicador devolve, por posição da série ORIGINAL, se o original é ≤ θ, EXATO
+// (não "dentro do ε"): θ tem de ser um dos limiares declarados no manifest.
+// Lacuna dá false (não há valor). A resposta herda a garantia do pacote:
+// confira o pacote antes.
+func Indicador(m Manifest, stream, lac, lim []byte, theta float64) ([]bool, error) {
+	declarado := false
+	for _, t := range m.Limiares {
+		declarado = declarado || t == theta
+	}
+	if !declarado {
+		return nil, fmt.Errorf("θ=%g não é um limiar declarado no manifest (%v): só há o bound ε, use Consulta", theta, m.Limiares)
+	}
+	rec, err := ReconLim(m, stream, lac, lim)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]bool, len(rec))
+	for i, v := range rec {
+		out[i] = !math.IsNaN(v) && v <= theta
+	}
+	return out, nil
 }

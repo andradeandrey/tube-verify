@@ -4,6 +4,11 @@
 //	tube-verify verify   <manifest> [originais.csv[.gz]] [--col N] [--recibo F] [--pub HEX|arquivo] [--json]
 //	tube-verify recon    <manifest> <saida.csv> [--de A --ate B]
 //	tube-verify consulta <manifest> (--acima X | --abaixo X | --entre A,B) [--lista]
+//	tube-verify limiar   <manifest> --theta X [--lista]
+//
+// limiar responde EXATO "original ≤ X" para um limiar declarado no pacote
+// (tube pack --limiar), em corridas de amostras; consulta responde a qualquer
+// intervalo, em três valores, dentro do ε.
 //
 // Código de saída: 0 nenhuma prova falhou, 1 alguma falhou, 2 uso errado.
 // "Não conferido" não é falha e não é aprovação: aparece no relatório.
@@ -28,9 +33,10 @@ func morre(code int, a ...any) {
 	os.Exit(code)
 }
 
-// pacote lê o manifest e as peças (a máscara de lacunas, se declarada). Os nomes do manifest são procurados como
+// pacote lê o manifest e as peças (a máscara de lacunas e o remendo de
+// limiares, se declarados). Os nomes do manifest são procurados como
 // estão e, se não existirem, ao lado do manifest.
-func pacote(path string, comIndice bool) (mj []byte, m tubeverify.Manifest, stream, index, lac []byte) {
+func pacote(path string, comIndice bool) (mj []byte, m tubeverify.Manifest, stream, index, lac, lim []byte) {
 	mj, err := os.ReadFile(path)
 	if err != nil {
 		morre(1, "erro lendo manifest:", err)
@@ -54,6 +60,9 @@ func pacote(path string, comIndice bool) (mj []byte, m tubeverify.Manifest, stre
 	}
 	if m.TemLacunas() {
 		lac = le(m.Lacunas)
+	}
+	if m.TemLimiares() {
+		lim = le(m.Remendo)
 	}
 	return
 }
@@ -89,7 +98,7 @@ func cmdVerify(args []string) {
 	if len(pos) < 1 {
 		morre(2, "uso: tube-verify verify <manifest> [originais.csv] [--col N] [--recibo F] [--pub HEX|arquivo] [--json]")
 	}
-	mj, m, stream, index, lac := pacote(pos[0], true)
+	mj, m, stream, index, lac, lim := pacote(pos[0], true)
 	var orig []float64
 	if len(pos) > 1 {
 		var err error
@@ -97,7 +106,7 @@ func cmdVerify(args []string) {
 			morre(1, "erro lendo originais:", err)
 		}
 	}
-	rel := tubeverify.VerifyLac(m, stream, index, lac, orig)
+	rel := tubeverify.VerifyLim(m, stream, index, lac, lim, orig)
 	var relRecibo *tubeverify.Relatorio
 	if *recibo != "" {
 		rb, err := os.ReadFile(*recibo)
@@ -125,6 +134,9 @@ func cmdVerify(args []string) {
 		if m.TemLacunas() {
 			fmt.Printf("  %d válidas, %d lacunas (o bound vale nas válidas)\n", m.NValidas, m.N-m.NValidas)
 		}
+		if m.TemLimiares() {
+			fmt.Printf("  limiares exatos (decisão \"≤ θ\"): %v\n", m.Limiares)
+		}
 		imprime(rel)
 		if relRecibo != nil {
 			fmt.Println("recibo:")
@@ -149,11 +161,11 @@ func cmdRecon(args []string) {
 	if len(pos) < 2 {
 		morre(2, "uso: tube-verify recon <manifest> <saida.csv> [--de A --ate B]")
 	}
-	_, m, stream, _, lac := pacote(pos[0], false)
+	_, m, stream, _, lac, lim := pacote(pos[0], false)
 	if *ate < 0 {
 		*ate = m.N
 	}
-	rec, err := tubeverify.ReconFaixaLac(m, stream, lac, *de, *ate)
+	rec, err := tubeverify.ReconFaixaLim(m, stream, lac, lim, *de, *ate)
 	if err != nil {
 		morre(1, "erro:", err)
 	}
@@ -200,9 +212,9 @@ func cmdConsulta(args []string) {
 	default:
 		morre(2, "diga o intervalo: --acima, --abaixo ou --entre")
 	}
-	_, m, stream, index, lac := pacote(pos[0], true)
+	_, m, stream, index, lac, lim := pacote(pos[0], true)
 	// a consulta só vale o que vale o índice: confere antes de responder
-	if rel := tubeverify.VerifyLac(m, stream, index, lac, nil); !rel.OK {
+	if rel := tubeverify.VerifyLim(m, stream, index, lac, lim, nil); !rel.OK {
 		imprime(rel)
 		morre(1, "pacote não confere: consulta recusada")
 	}
@@ -230,9 +242,53 @@ func cmdConsulta(args []string) {
 	}
 }
 
+func cmdLimiar(args []string) {
+	fs := flag.NewFlagSet("limiar", flag.ExitOnError)
+	theta := fs.String("theta", "", "limiar declarado no pacote")
+	lista := fs.Bool("lista", false, "imprime as corridas [início, fim]")
+	pos := flagsDepois(fs, args)
+	if len(pos) < 1 || *theta == "" {
+		morre(2, "uso: tube-verify limiar <manifest> --theta X [--lista]")
+	}
+	th, err := strconv.ParseFloat(strings.TrimSpace(*theta), 64)
+	if err != nil {
+		morre(2, "número inválido:", *theta)
+	}
+	_, m, stream, index, lac, lim := pacote(pos[0], true)
+	if rel := tubeverify.VerifyLim(m, stream, index, lac, lim, nil); !rel.OK {
+		imprime(rel)
+		morre(1, "pacote não confere: resposta recusada")
+	}
+	ind, err := tubeverify.Indicador(m, stream, lac, lim, th)
+	if err != nil {
+		morre(1, "erro:", err)
+	}
+	var corr [][2]int
+	n := 0
+	for i := 0; i < len(ind); i++ {
+		if !ind[i] {
+			continue
+		}
+		j := i
+		for j+1 < len(ind) && ind[j+1] {
+			j++
+		}
+		corr = append(corr, [2]int{i, j})
+		n += j - i + 1
+		i = j
+	}
+	fmt.Printf("original ≤ %g, EXATO (limiar declarado), %d amostras:\n", th, m.N)
+	fmt.Printf("  amostras  %d\n  corridas  %d\n", n, len(corr))
+	if *lista {
+		for _, c := range corr {
+			fmt.Printf("%d\t%d\n", c[0], c[1])
+		}
+	}
+}
+
 func main() {
 	if len(os.Args) < 2 {
-		morre(2, "uso: tube-verify verify|recon|consulta … (veja o cabeçalho de cmd/tube-verify/main.go)")
+		morre(2, "uso: tube-verify verify|recon|consulta|limiar … (veja o cabeçalho de cmd/tube-verify/main.go)")
 	}
 	switch os.Args[1] {
 	case "verify":
@@ -241,6 +297,8 @@ func main() {
 		cmdRecon(os.Args[2:])
 	case "consulta":
 		cmdConsulta(os.Args[2:])
+	case "limiar":
+		cmdLimiar(os.Args[2:])
 	default:
 		morre(2, "comando desconhecido:", os.Args[1])
 	}

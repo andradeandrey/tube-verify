@@ -1,0 +1,19 @@
+{
+  "name": "lim",
+  "n": 1440,
+  "bound": 0.25,
+  "bound_prometido": 0.25,
+  "keyframe": 120,
+  "stream": "lim.v4s",
+  "index": "lim.idx",
+  "stream_sha256": "2a9dd90cc51a2f258413839c32631b08f7b13775f041e4809d8c88fa85c4412b",
+  "index_sha256": "fa093c207b5497058a8b6f1400086e61e8beb8834febd02d9186229530f479be",
+  "n_validas": 1296,
+  "lacunas": "lim.lac",
+  "lacunas_sha256": "f11d6e2f54ad2d601286e4770b004c6797700d62bad03bd9fdfb08330f1a2dfc",
+  "limiares": [
+    -10
+  ],
+  "remendo": "lim.lim",
+  "remendo_sha256": "612789af57333405386751dfcf111823592768e1d80ac276c105d6bdfa1322d9"
+}
