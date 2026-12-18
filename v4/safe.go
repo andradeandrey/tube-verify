@@ -9,7 +9,9 @@ import (
 
 // MaxSamples limita n: acima disso a reconstrução não cabe em memória de
 // verificador nenhum e um manifest forjado viraria negação de serviço.
-const MaxSamples = 1 << 31
+// É 2³¹−1 e não 2³¹ para caber em int de 32 bits (microcontrolador, TinyGo
+// em wasm): com 1<<31 o pacote nem compila nesses alvos.
+const MaxSamples = 1<<31 - 1
 
 func checkParams(n int, bound, period float64) error {
 	if n < 0 || n > MaxSamples {

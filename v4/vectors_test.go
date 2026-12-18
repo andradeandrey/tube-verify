@@ -193,7 +193,7 @@ func TestAdulterado(t *testing.T) {
 		// parâmetros absurdos do manifest não derrubam nem alocam o mundo. (n um
 		// pouco maior que o real pode passar: um range coder não sabe quantos
 		// símbolos tem — n é autenticado pelo manifest, não pelo stream.)
-		for _, p := range []struct{ n, kf int }{{-1, 10}, {n, 0}, {1 << 40, 10}, {n + 5*c.Keyframe, c.Keyframe}, {n, 1 << 30}} {
+		for _, p := range []struct{ n, kf int }{{-1, 10}, {n, 0}, {math.MaxInt, 10}, {n + 5*c.Keyframe, c.Keyframe}, {n, 1 << 30}} {
 			if _, err := v4.DecodeChannelSeek(orig, p.n, p.kf, c.Bound, 0); err == nil && (p.n != n) {
 				t.Fatalf("%s: n=%d keyframe=%d aceito", c.Name, p.n, p.kf)
 			}
