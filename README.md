@@ -1,106 +1,130 @@
 # tube-verify
 
-Formato, decodificador e verificador dos pacotes TUBE: séries temporais
-comprimidas com erro máximo por amostra (±ε) que qualquer pessoa confere sem
-confiar em quem comprimiu.
+Format, decoder and verifier for TUBE packages: time series compressed with a
+maximum per-sample error (±ε) that anyone can check without trusting whoever
+compressed them.
 
-Este repositório é a parte aberta. Ele lê, reconstrói, consulta e confere
-pacotes; não comprime. Não importa nenhum código fechado.
+[Português](README.pt-BR.md)
 
-## O pacote
+It reads, reconstructs, queries and checks packages; it does not compress.
+Compression is done by [tube](https://github.com/andradeandrey/tube), which is
+also open. This repository does not depend on it: whoever checks a package does
+not need the encoder.
 
-| arquivo | o que é |
+## The package
+
+| file | what it is |
 |---|---|
-| `<nome>.v4s` | stream: blocos (GOPs) independentes, decodificáveis isoladamente |
-| `<nome>.idx` | índice: mínimo e máximo da reconstrução por bloco |
-| `<nome>.manifest.json` | n, ε, tamanho do bloco e SHA-256 dos dois arquivos |
-| `<nome>.lac` | só se a série tem lacunas: máscara sem perda de onde estavam (corridas válido/lacuna) |
-| `<nome>.lim` | só se há limiares declarados: remendo que deixa exata a decisão "valor ≤ θ" |
-| `<nome>.recibo.json` | opcional: entrada assinada de um razão GIRDER que sela o manifest |
+| `<name>.v4s` | stream: independent blocks (GOPs), each decodable on its own |
+| `<name>.idx` | index: minimum and maximum of the reconstruction per block |
+| `<name>.manifest.json` | n, ε, block size and the SHA-256 of both files |
+| `<name>.lac` | only if the series has gaps: a lossless mask of where they were (valid/gap runs) |
+| `<name>.lim` | only if thresholds are declared: a patch that makes the decision "value ≤ θ" exact |
+| `<name>.recibo.json` | optional: a signed entry from a GIRDER ledger that seals the manifest |
 
-### Lacunas
+### Gaps
 
-Série com amostras faltando (NaN nos originais) vira pacote com máscara: o
-stream e o índice levam só as amostras válidas, em sequência; `<nome>.lac`
-diz, sem perda, onde estavam as lacunas; o manifest ganha `n_validas`,
-`lacunas` e `lacunas_sha256` (`n` continua sendo o tamanho da série
-original). O bound vale só nas válidas. Reconstrução devolve NaN na lacuna,
-nunca um valor interpolado; consulta nunca responde com lacuna. Série sem
-lacuna não tem máscara e o pacote é o mesmo de antes.
+A series with missing samples (NaN in the originals) becomes a package with a
+mask: the stream and the index carry only the valid samples, in sequence;
+`<name>.lac` says, losslessly, where the gaps were; the manifest gains
+`n_validas`, `lacunas` and `lacunas_sha256` (`n` is still the length of the
+original series). The bound holds only on valid samples. Reconstruction returns
+NaN at a gap, never an interpolated value; a query never answers with a gap. A
+series without gaps has no mask and the package is the same as before.
 
-### Limiares exatos
+### Exact thresholds
 
-O bound diz que a reconstrução está a ±ε do original, não de que lado de um
-limiar ela cai. Perto do limiar, original e reconstrução podem ficar de lados
-opostos, e todo alarme, alerta ou classe que dependa de "valor ≤ θ" muda.
-Medido em dado real (telemetria, E8): com o mesmo ε, só mudando onde o erro
-cai, 25 de 58 decisões de limiar viraram.
+The bound says the reconstruction is within ±ε of the original, not which side
+of a threshold it falls on. Near the threshold, original and reconstruction can
+land on opposite sides, and every alarm, alert or class that depends on
+"value ≤ θ" changes. Measured on real data: with the same ε, changing only
+where the error falls, 25 of 58 threshold decisions flipped.
 
-Quem comprime pode declarar os limiares (`tube pack --limiar -10,-20`). O
-pacote ganha `<nome>.lim`, a lista das amostras que trocaram de lado, e o
-manifest ganha `limiares`, `remendo` e `remendo_sha256`. Na reconstrução cada
-uma dessas amostras vai para o limiar, do lado certo. Ela fica entre o original
-e a reconstrução, então o bound continua valendo e a decisão "≤ θ" sai EXATA em
-toda amostra. Custo medido: menos de 1% dos bits com um limiar. Stream e índice
-não mudam.
+Whoever compresses can declare the thresholds (`tube pack --limiar -10,-20`).
+The package gains `<name>.lim`, the list of samples that changed sides, and the
+manifest gains `limiares`, `remendo` and `remendo_sha256`. On reconstruction
+each of those samples is moved to the threshold, on the correct side. It stays
+between the original and the reconstruction, so the bound still holds and the
+decision "≤ θ" comes out EXACT on every sample. Measured cost: less than 1% of
+the bits with one threshold. Stream and index do not change.
 
-## As provas
+## The proofs
 
-1. **integridade** — os SHA-256 do stream e do índice batem com o manifest;
-2. **índice honesto** — o índice é refeito da decodificação e comparado byte a byte;
-3. **bound cumprido** — `max|original − reconstrução| ≤ ε`, só com os originais em mãos.
-   Com lacunas, também reprova amostra jogada fora (lacuna no pacote onde o
-   original tem valor) e amostra inventada (valor onde o original é NaN).
+1. **integrity** — the SHA-256 of the stream and of the index match the manifest;
+2. **honest index** — the index is rebuilt from the decoded data and compared byte for byte;
+3. **bound met** — `max|original − reconstruction| ≤ ε`, only with the originals at hand.
+   With gaps, it also fails a discarded sample (a gap in the package where the
+   original has a value) and an invented sample (a value where the original is NaN).
 
-Com lacunas há ainda a prova **lacunas**: a máscara decodifica e a contagem de
-válidas bate com o manifest (o SHA dela entra na integridade).
+With gaps there is also the **gaps** proof: the mask decodes and the count of
+valid samples matches the manifest (its SHA is part of integrity).
 
-Com limiares, a prova **limiares** confere que o remendo decodifica e traz os
-limiares do manifest; o bound passa a ser conferido na reconstrução já
-remendada; e **limiares exatos**, com os originais, exige que "≤ θ" dê o mesmo
-em toda amostra válida. Um original adulterado dentro do ε mas do outro lado do
-limiar passa no bound e falha aqui.
+With thresholds, the **thresholds** proof checks that the patch decodes and
+carries the thresholds from the manifest; the bound is then checked on the
+patched reconstruction; and **exact thresholds**, with the originals, requires
+"≤ θ" to give the same answer on every valid sample. An original tampered with
+inside ε but on the other side of the threshold passes the bound and fails
+here.
 
-Cada prova sai em um de três estados: passou, falhou, não conferido. Não
-conferido não é aprovado. Com recibo, conferem-se ainda o hash do manifest, a
-assinatura Ed25519, a inclusão na árvore de Merkle (RFC 9162) e, se a chave
-pública veio de fora do recibo, a autoria.
+Each proof ends in one of three states: passed, failed, not checked. Not
+checked is not approved. With a receipt, the manifest hash, the Ed25519
+signature and the inclusion in the Merkle tree (RFC 9162) are checked as well,
+and, if the public key came from outside the receipt, the authorship.
 
-## Uso
+## Usage
 
     go install github.com/andradeandrey/tube-verify/cmd/tube-verify@latest
 
-    tube-verify verify   x.manifest.json [originais.csv] [--col N] [--recibo x.recibo.json --pub HEX]
-    tube-verify recon    x.manifest.json [--de A --ate B]
+    tube-verify verify   x.manifest.json [originals.csv] [--col N] [--recibo x.recibo.json --pub HEX]
+    tube-verify recon    x.manifest.json out.csv [--de A --ate B]
     tube-verify consulta x.manifest.json --acima X | --abaixo X | --entre A,B
     tube-verify limiar   x.manifest.json --theta X [--lista]
 
-`consulta` responde em três valores por amostra — dentro com certeza,
-indecidível a este ε, fora com certeza — decodificando só os blocos que o
-índice não resolve. `limiar` responde exato, mas só para um limiar declarado.
+`consulta` (query) answers in three values per sample — inside for certain,
+undecidable at this ε, outside for certain — decoding only the blocks the index
+does not settle. `limiar` (threshold) answers exactly, but only for a declared
+threshold.
 
-Como biblioteca: `tubeverify.Verify`, `Recon`, `ReconFaixa`, `Consulta`,
-`VerifyRecibo`, as variantes `VerifyLac`, `ReconLac`, `ReconFaixaLac`,
-`ConsultaLac` que recebem a máscara (as primeiras recusam pacote com lacunas),
-`VerifyLim`, `ReconLim`, `ReconFaixaLim` que recebem também o remendo (as
-anteriores recusam pacote com limiares) e `Indicador` (a decisão exata); o formato de baixo nível está em `v4/`. Entrada malformada
-devolve erro, nunca pânico.
+Exit code: 0 no proof failed, 1 some proof failed, 2 wrong usage.
 
-No navegador: `GOOS=js GOARCH=wasm go build -o tube-verify.wasm ./wasm`.
+As a library: `tubeverify.Verify`, `Recon`, `ReconFaixa`, `Consulta`,
+`VerifyRecibo`; the variants `VerifyLac`, `ReconLac`, `ReconFaixaLac`,
+`ConsultaLac`, which take the mask (the first ones refuse a package with gaps);
+`VerifyLim`, `ReconLim`, `ReconFaixaLim`, which also take the patch (the
+previous ones refuse a package with thresholds); and `Indicador` (the exact
+decision). The low-level format is in `v4/`. Malformed input returns an error,
+never a panic.
 
-## Limites
+In the browser: `GOOS=js GOARCH=wasm go build -o tube-verify.wasm ./wasm`.
 
-- Só o formato v4 (um canal por pacote).
-- Sem os originais, ε é afirmação de quem comprimiu.
-- O carimbo de tempo do recibo é coberto pela assinatura, mas o relógio é o do produtor.
+### A note on names
 
-`vectors/` traz vetores de teste: qualquer implementação que os reproduza
-decodifica o formato. `vectors/lacunas/` traz um pacote com lacunas e dois
-originais adulterados que têm de reprovar. `vectors/limiares/` traz Bz real de
-uma tempestade com limiar −10 nT e um original adulterado que passa no bound e
-reprova no limiar. No CSV de originais, lacuna é
-`NaN`: linha sem número é pulada como cabeçalho, não vira lacuna.
+The tool prints in Portuguese, and identifiers, flags and manifest fields are
+in Portuguese. A short glossary:
 
-## Licença
+| in the code | meaning |
+|---|---|
+| `lacuna`, `n_validas` | gap; number of valid samples |
+| `limiar`, `remendo` | threshold; the patch that makes a threshold decision exact |
+| `recibo` | receipt |
+| `consulta`, `acima`, `abaixo`, `entre` | query, above, below, between |
+| `de`, `ate`, `lista` | from, to, list |
 
-Apache-2.0. Veja `LICENSE`.
+## Limits
+
+- Only the v4 format (one channel per package).
+- Without the originals, ε is a claim by whoever compressed.
+- The receipt timestamp is covered by the signature, but the clock is the producer's.
+- The verifier is the encoder's decoder, extracted: a bug shared by both would
+  pass in both.
+
+`vectors/` holds test vectors: any implementation that reproduces them decodes
+the format. `vectors/lacunas/` holds a package with gaps and two tampered
+originals that must fail. `vectors/limiares/` holds real Bz data from a storm
+with a −10 nT threshold and a tampered original that passes the bound and fails
+the threshold. In the originals CSV, a gap is `NaN`: a line with no number is
+skipped as a header and does not become a gap.
+
+## License
+
+Apache-2.0. See `LICENSE`.
